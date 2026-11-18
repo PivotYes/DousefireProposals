@@ -130,6 +130,33 @@ async function projectsOf(customerId: string) {
     .map((c: any) => ({ id: c.Id, name: c.DisplayName, isProject: !!c.IsProject, address: custAddr(c) }));
 }
 const norm = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+// An estimate sits under a customer, or under a project (a sub-customer) of that customer
+async function estOwner(e: any) {
+  const o = { customerId: "", customerName: "", projectId: "", projectName: "" };
+  try {
+    const ref = (await qbo(`/customer/${encodeURIComponent(e?.CustomerRef?.value || "")}`)).Customer;
+    if (ref?.Job && ref?.ParentRef?.value) {
+      const parent = (await qbo(`/customer/${encodeURIComponent(ref.ParentRef.value)}`)).Customer;
+      Object.assign(o, { customerId: parent.Id, customerName: parent.DisplayName, projectId: ref.Id, projectName: ref.DisplayName });
+    } else if (ref) Object.assign(o, { customerId: ref.Id, customerName: ref.DisplayName });
+  } catch { /* unknown owner */ }
+  return o;
+}
+// The builder's own open estimate for this proposal number and customer (memo "Dousefire Proposal Builder #<number>"),
+// skipping estimates the person unlinked on purpose. Used so a retry never makes a duplicate.
+async function builderEstimate(docNumber: string, customerId: string, skipIds: unknown) {
+  const doc = String(docNumber || "").slice(0, 21);
+  if (!doc || !customerId) return null;
+  const skip = new Set((Array.isArray(skipIds) ? skipIds : []).map(String));
+  const tag = new RegExp(`Dousefire Proposal Builder #${doc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9A-Za-z-])`);
+  const found = (await q(`select * from Estimate where DocNumber = '${esc(doc)}'`))?.QueryResponse?.Estimate || [];
+  for (const e of found) {
+    if (skip.has(String(e.Id)) || !tag.test(String(e.PrivateNote || "")) || /closed|converted/i.test(String(e.TxnStatus || ""))) continue;
+    const owner = await estOwner(e);
+    if (owner.customerId === String(customerId)) return { e, owner };
+  }
+  return null;
+}
 async function createCustomer(name: string, addr1?: string, addr2?: string, parentId?: string) {
   const addr = { Line1: addr1 || undefined, ...splitCity(addr2) };
   const base: any = { DisplayName: name.slice(0, 100), BillAddr: addr, ShipAddr: addr };
@@ -221,19 +248,15 @@ Deno.serve(async (req) => {
       if (body.estimateId) {
         try {
           const e = (await qbo(`/estimate/${encodeURIComponent(body.estimateId)}`)).Estimate;
-          estimate = { id: e.Id, docNumber: e.DocNumber || "", status: e.TxnStatus || "", customer: e.CustomerRef?.name || "",
-            customerId: "", customerName: "", projectId: "", projectName: "", projects: [] };
-          // The estimate sits under a customer, or under a project (a sub-customer) of that customer
-          try {
-            const ref = (await qbo(`/customer/${encodeURIComponent(e.CustomerRef?.value || "")}`)).Customer;
-            if (ref?.Job && ref?.ParentRef?.value) {
-              const parent = (await qbo(`/customer/${encodeURIComponent(ref.ParentRef.value)}`)).Customer;
-              Object.assign(estimate, { customerId: parent.Id, customerName: parent.DisplayName, projectId: ref.Id, projectName: ref.DisplayName });
-            } else if (ref) Object.assign(estimate, { customerId: ref.Id, customerName: ref.DisplayName });
-            if (estimate.customerId) estimate.projects = await projectsOf(estimate.customerId);
-          } catch { /* optional */ }
+          estimate = { id: e.Id, docNumber: e.DocNumber || "", status: e.TxnStatus || "", customer: e.CustomerRef?.name || "", ...(await estOwner(e)), projects: [] };
         } catch { estimate = null; }
+      } else if (body.docNumber && cust.exact) {
+        try {
+          const hit = await builderEstimate(body.docNumber, cust.exact.id, body.notIds);
+          if (hit) estimate = { id: hit.e.Id, docNumber: hit.e.DocNumber || "", status: hit.e.TxnStatus || "", customer: hit.e.CustomerRef?.name || "", ...hit.owner, projects: [], existing: true };
+        } catch { /* optional */ }
       }
+      if (estimate?.customerId) { try { estimate.projects = await projectsOf(estimate.customerId); } catch { /* optional */ } }
       let company = "", realm = "";
       try { const c2 = await connection(); realm = c2.realm_id; const d = await qbo(`/companyinfo/${c2.realm_id}`); company = d?.CompanyInfo?.CompanyName || ""; } catch { /* optional */ }
       return json({ company, env: ENV, realm, customer: cust.exact, candidates: cust.candidates, projects, suggestedProject: suggested ? suggested.id : null, lines, fallback: fb ? fb.Name : null, estimate });
@@ -263,6 +286,7 @@ Deno.serve(async (req) => {
       // Customer: the one picked in the preview, or a new one
       let customerId = body.customerId ? String(body.customerId) : "";
       let customerName = c.name;
+      if (customerId) { try { customerName = (await qbo(`/customer/${encodeURIComponent(customerId)}`)).Customer?.DisplayName || customerName; } catch { /* keep the typed name */ } }
       if (!customerId) {
         const found = await findCustomers(c.name);
         if (found.exact) { customerId = found.exact.id; customerName = found.exact.name; }
@@ -271,7 +295,10 @@ Deno.serve(async (req) => {
       // Project (sub-customer under the customer): existing, new, or none
       const p = body.project || { mode: "none" };
       let refId = customerId, projectName = "", projectCreated = false;
-      if (p.mode === "existing" && p.id) { refId = String(p.id); projectName = p.name || ""; }
+      if (p.mode === "existing" && p.id) {
+        refId = String(p.id); projectName = p.name || "";
+        if (!projectName) { try { projectName = (await qbo(`/customer/${encodeURIComponent(refId)}`)).Customer?.DisplayName || ""; } catch { /* optional */ } }
+      }
       if (p.mode === "new" && String(p.name || "").trim()) {
         const made = await createCustomer(String(p.name).trim(), c.addr1, c.addr2, customerId);
         refId = made.Id; projectName = made.DisplayName; projectCreated = true;
@@ -304,12 +331,10 @@ Deno.serve(async (req) => {
       // estimate made by the builder in this company, update that one instead of making a duplicate.
       // Estimates the person unlinked on purpose (notIds) are skipped.
       if (!saved && body.docNumber && !body.estimateId) {
-        const skip = new Set((Array.isArray(body.notIds) ? body.notIds : []).map(String));
         try {
-          const found = (await q(`select * from Estimate where DocNumber = '${esc(String(body.docNumber).slice(0, 21))}'`))?.QueryResponse?.Estimate || [];
-          const mine = found.find((e: any) => !skip.has(String(e.Id)) && /Dousefire Proposal Builder/.test(String(e.PrivateNote || "")) && !/closed|converted/i.test(String(e.TxnStatus || "")));
-          if (mine) {
-            saved = (await qbo("/estimate", { method: "POST", body: JSON.stringify({ ...est, Id: mine.Id, SyncToken: mine.SyncToken, sparse: true }) })).Estimate;
+          const hit = await builderEstimate(body.docNumber, customerId, body.notIds);
+          if (hit) {
+            saved = (await qbo("/estimate", { method: "POST", body: JSON.stringify({ ...est, Id: hit.e.Id, SyncToken: hit.e.SyncToken, sparse: true }) })).Estimate;
             updated = true;
           }
         } catch (e) { console.error("Duplicate check failed, creating a new estimate", String(e)); }
