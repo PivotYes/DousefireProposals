@@ -19,7 +19,7 @@ const TOOL = {
     type: "object",
     properties: {
       reply: { type: "string", description: "1 to 3 short plain sentences: what you filled in and what is still missing. No lists." },
-      type: { type: "string", enum: ["res", "com"], description: "Job type. Only set when stated or clearly implied." },
+      type: { type: "string", enum: ["res", "r13", "com"], description: "Job type: res = Residential NFPA 13D (one- and two-family homes), r13 = Residential NFPA 13R (multi-unit residential buildings), com = Commercial NFPA 13. Only set when stated or clearly implied." },
       job: {
         type: "object",
         properties: {
@@ -33,7 +33,7 @@ const TOOL = {
         type: "array", description: "Full list of sprinkler head areas. Only include when areas are mentioned or changed.",
         items: { type: "object", properties: {
           name: { type: "string" }, floors: { type: "string" }, heads: { type: "number" },
-          type: { type: "string", enum: ["std", "conc", "up"] }, pipe: { type: "string", enum: ["cpvc", "steel"] },
+          type: { type: "string", enum: ["std", "conc", "up", "sw", "csw"], description: "std = regular pendent, conc = concealed pendent, up = upright, sw = sidewall, csw = concealed sidewall" }, pipe: { type: "string", enum: ["cpvc", "steel"] },
         } },
       },
       risers: {
@@ -56,6 +56,8 @@ Sprinkler heads go in "areas": one entry per area with its own head count, head 
 Standpipes: set answers.sp to "yes" and list each riser in "risers". "comb" means a combined standpipe-sprinkler riser; only combined risers have floor control assemblies (fcv). Hose valves are always 2 1/2".
 When the user corrects something, return only what changed. If any area or riser changes, return the full list of areas or risers.
 Write the reply in plain, friendly language for a sprinkler estimator. No em dashes.
+Always answer by calling the fill_proposal tool exactly once, even when there is nothing to fill in (then only set "reply").
+Job types: res is NFPA 13D, r13 is NFPA 13R, com is NFPA 13. Never change a 13R job to res or a 13D job to r13 unless the user says the job type changed.
 
 Questions available, by job type (JSON):
 ${catalog}`;
@@ -86,14 +88,18 @@ Deno.serve(async (req) => {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
-        model: MODEL, max_tokens: 2000, system: SYSTEM(catalog),
-        tools: [TOOL], tool_choice: { type: "tool", name: "fill_proposal" }, messages: history,
+        model: MODEL, max_tokens: 8000, system: SYSTEM(catalog),
+        // Form filling is quick work: low effort keeps it fast. This model rejects a forced tool choice, so "auto" + the prompt above.
+        output_config: { effort: "low" },
+        tools: [TOOL], tool_choice: { type: "auto" }, messages: history,
       }),
     });
     const out = await r.json();
     if (!r.ok) return json({ error: "ai_error", detail: out?.error?.message || r.status }, 502);
-    const use = (out.content || []).find((c: any) => c.type === "tool_use");
-    return json(use ? use.input : { reply: "I could not read that. Try describing the project again." });
+    const use = (out.content || []).find((c: any) => c.type === "tool_use" && c.name === "fill_proposal");
+    if (use) return json(use.input);
+    const said = (out.content || []).filter((c: any) => c.type === "text").map((c: any) => c.text).join(" ").trim();
+    return json({ reply: out.stop_reason !== "refusal" && said ? said.slice(0, 1000) : "I could not read that. Try describing the project again." });
   } catch (e) {
     return json({ error: "server_error", detail: String(e) }, 500);
   }
