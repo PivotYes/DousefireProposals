@@ -52,6 +52,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 body[data-view="build"] #v-build,body[data-view="drafts"] #v-drafts,body[data-view="map"] #v-map,body[data-view="team"] #v-team{display:block}
 .wrap{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;padding:24px;max-width:1560px;margin:0 auto}
 body[data-view="build"] #v-build.wrap{display:grid}
+body.measuring #v-build{display:grid!important;position:absolute!important;left:-100000px;top:0;visibility:hidden;pointer-events:none}
 @media (max-width:1050px){.wrap{grid-template-columns:1fr;padding:16px}}
 .builder{display:flex;flex-direction:column;gap:16px;min-width:0}
 .step{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
@@ -1288,8 +1289,15 @@ function splitToFit(body, el){
   const rest = el.cloneNode(false); rest.innerHTML = part(cuts[best], null); rest.dataset.cont = '1'; delete rest.dataset.keep;
   return rest;
 }
+/* A hidden tab measures 0 high, which would squeeze the whole letter onto one page and cut it off.
+   When Build isn't on screen, lay the pages out off-screen instead, so the preview, PDF and Print are always complete. */
 function paginate(){
   if (UI.editing) return;
+  const view = $('#v-build'), hidden = view && !view.offsetParent;
+  if (hidden) document.body.classList.add('measuring');
+  try { paginateNow(); } finally { if (hidden) document.body.classList.remove('measuring'); }
+}
+function paginateNow(){
   const host = $('#pages'); host.innerHTML = '';
   newPage(host, coverHTML());
   let body = newPage(host);
@@ -2767,19 +2775,39 @@ function renderChat(){
   $('#chatNote').textContent = ok ? '' : (AUTH.email ? 'Your email is not on the team list yet.' : 'Sign in to use this.');
 }
 /* Rows the user already filled in stay. A new row with the same name/location updates that row, anything else is added. */
-function mergeRows(existing, incoming, keyOf){
+/* The AI sends the full list of areas or risers. Replace the list with it, but keep each matching row's id
+   (and each head's id) so prices and quantities typed by hand stay with their row. */
+function replaceRows(existing, incoming, keyOf){
   const key = x => keyOf(x).map(v => String(v || '').trim().toLowerCase()).join('|');
-  const empty = x => !keyOf(x).some(v => String(v || '').trim()) && !(x.heads || []).some(h => n0(h.count) > 0) && !n0(x.hv) && !x.kind;
-  const out = (existing || []).filter(x => !empty(x));
-  incoming.forEach(n => {
-    const k = key(n), hit = k.replace(/\|/g, '') && out.find(x => key(x) === k);
-    if (hit) Object.assign(hit, {...n, id:hit.id}); else out.push(n);
+  const left = [...(existing || [])], taken = new Set();
+  const byKey = n => { const k = key(n); return k.replace(/\|/g, '') ? left.find(x => !taken.has(x) && key(x) === k) : null; };
+  const out = incoming.map(n => ({n, hit:byKey(n)}));
+  out.forEach(o => { if (o.hit) taken.add(o.hit); });
+  out.forEach(o => { if (!o.hit) { o.hit = left.find(x => !taken.has(x)) || null; if (o.hit) taken.add(o.hit); } });   /* renamed or unnamed: reuse the next unmatched row */
+  return out.map(({n, hit}) => {
+    if (!hit) return n;
+    const row = {...n, id:hit.id};
+    if (Array.isArray(n.heads)) {
+      const used = new Set();
+      row.heads = n.heads.map(h => { const old = (hit.heads || []).find(x => !used.has(x.id) && x.type === h.type); if (old) { used.add(old.id); return {...h, id:old.id}; } return h; });
+    }
+    return row;
   });
-  return out.length ? out : incoming;
 }
-function applyFill(r){
+/* One area per name and floors: "common area: 139 concealed and 20 sidewall" arrives as two entries */
+function groupAreas(list){
+  const out = [];
+  list.forEach(a => {
+    const k = [a.name, a.floors].map(v => String(v || '').trim().toLowerCase()).join('|');
+    const hit = k !== '|' && out.find(x => [x.name, x.floors].map(v => String(v || '').trim().toLowerCase()).join('|') === k);
+    if (hit) hit.heads.push(...a.heads); else out.push(a);
+  });
+  return out;
+}
+function applyFill(r, said){
   const resi = t => t === 'res' || t === 'r13';
-  if (r.type && TYPES[r.type] && S.type !== r.type && !(resi(S.type) && resi(r.type))) { S.type = r.type; UI.prevQ = []; }
+  const asked = /\b13\s*-?\s*[dr]\b/i.test(String(said || ''));   /* "13R", "NFPA 13D", "13-D": the person named the type */
+  if (r.type && TYPES[r.type] && S.type !== r.type && (asked || !(resi(S.type) && resi(r.type)))) { S.type = r.type; UI.prevQ = []; }
   ['customer','project','addr1','addr2','dwgDate','dwgBy'].forEach(k => { const v = r.job && r.job[k]; if (v != null && String(v).trim()) S.job[k] = String(v).trim(); });
   if (!S.type) { fillInputs(); renderAll(); dirty(); return; }
   const a = A(), Q = T().Q;
@@ -2792,10 +2820,10 @@ function applyFill(r){
   });
   if (a.bfaParts && a.bfaParts.length && a.bfaParts.every(x => x === 'fee')) a.bfaParts = [];
   const pick = (v, opts) => opts.some(o => o[0] === v) ? v : '';
-  if (Array.isArray(r.areas) && r.areas.length) a.areas = mergeRows(a.areas, r.areas.map(x => ({...newArea(), name:String(x.name || ''), floors:String(x.floors || ''), pipe:S.type === 'com' ? pick(x.pipe, PIPES) : '', heads:[{id:uid(), type:pick(x.type, HEAD_TYPES), count:n0(x.heads) || ''}]})), ar => [ar.name, ar.floors]);
+  if (Array.isArray(r.areas) && r.areas.length) a.areas = replaceRows(a.areas, groupAreas(r.areas.map(x => ({...newArea(), name:String(x.name || ''), floors:String(x.floors || ''), pipe:S.type === 'com' ? pick(x.pipe, PIPES) : '', heads:[{id:uid(), type:pick(x.type, HEAD_TYPES), count:n0(x.heads) || ''}]}))), ar => [ar.name, ar.floors]);
   if (S.type === 'com' && Array.isArray(r.risers) && r.risers.length) {
     a.sp = 'yes';
-    a.risers = mergeRows(a.risers, r.risers.map(x => { const kind = x.kind === 'comb' ? 'comb' : 'sp', size = String(x.size || '');
+    a.risers = replaceRows(a.risers, r.risers.map(x => { const kind = x.kind === 'comb' ? 'comb' : 'sp', size = String(x.size || '');
       return {...newRiser(), loc:String(x.loc || ''), kind, size:(kind === 'sp' && size === '8') ? '' : (['4','6','8'].includes(size) ? size : ''), hv:n0(x.hv) || '', hvFloor:!!x.hvFloor,
         fcv:kind === 'comb' ? (n0(x.fcv) || '') : '', fcvSize:kind === 'comb' ? pick(String(x.fcvSize || ''), [['1½'],['2'],['2½'],['3'],['4']]) : ''}; }), r => [r.loc]);
   }
@@ -2820,7 +2848,7 @@ async function sendChat(){
     } else if (S !== doc) {
       toast('You switched proposals while the AI was reading, so nothing was filled in. Ask again on this one.');
     } else {
-      applyFill(data);
+      applyFill(data, text);
       CHAT.push({role:'assistant', content:data.reply || 'Filled in what I could. Check the questions below.'});
     }
   } catch { CHAT.push({role:'assistant', content:'Something went wrong. Try again in a moment.'}); }
