@@ -128,6 +128,11 @@ drop policy if exists "admins delete settings" on public.settings;
 create policy "admins add settings" on public.settings as restrictive for insert to public with check (public.team_role() = 'admin');
 create policy "admins change settings" on public.settings as restrictive for update to public using (public.team_role() = 'admin') with check (public.team_role() = 'admin');
 create policy "admins delete settings" on public.settings as restrictive for delete to public using (public.team_role() = 'admin');
+-- Saving the Logic map (and the ClickUp / QuickBooks settings) adds the row the first time and updates it after, in one step.
+-- That needs a rule that allows adding rows; without it every save fails, even for admins. Admins only.
+grant insert, update on public.settings to authenticated;
+drop policy if exists "admins can add settings" on public.settings;
+create policy "admins can add settings" on public.settings for insert to authenticated with check (public.team_role() = 'admin');
 
 drop policy if exists "admins add team" on public.team;
 drop policy if exists "admins change team" on public.team;

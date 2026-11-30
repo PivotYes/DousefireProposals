@@ -1426,7 +1426,7 @@ async function saveMap(){
   const clean = {}; Object.entries(MAPEDIT.items).forEach(([key, c]) => { const o = {}; Object.entries(c).forEach(([f, v]) => { if (v !== '' && v != null && v !== 'auto') o[f] = v; }); if (Object.keys(o).length) clean[key] = o; });
   const extra = MAPEDIT.extra.filter(x => String(x.name || '').trim());
   try { await DB.collection('settings/editor/types').doc(k).set({items:clean, extra, updatedAt:new Date().toISOString()}); MAPEDIT = null; toast('Logic map saved'); renderMap(); renderOut(); }
-  catch (e) { toast('Could not save. Only admins can change the logic map.'); }
+  catch (e) { toast(settingsErr('the Logic map', e)); }
 }
 function watchCfg(){
   ['res','com'].forEach(k => DB.collection('settings/editor/types').doc(k).onSnapshot(snap => {
@@ -2181,6 +2181,10 @@ function setEditing(on, silent){
 /* ---------- Wiring ---------- */
 /* After a redraw, put keyboard focus back on the same button (now saying "Confirm ...") */
 function refocus(sel){ const b = document.querySelector(sel); if (b) b.focus(); }
+/* A settings save failed: for an admin, say what the database said instead of "only admins" */
+const settingsErr = (what, e) => roleOf() === 'admin'
+  ? `Could not save ${what}. The database refused it${e && e.message ? ` (${e.message})` : ''}. Ask whoever set up Supabase to run supabase/settings-fix.sql.`
+  : `Could not save ${what}. Only admins can change it.`;
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), Math.min(10000, 2400 + String(msg).length * 55)); }
 document.addEventListener('click', e => { if (e.target.id === 'toast') { clearTimeout(toast._t); e.target.classList.remove('show'); } });
 function setView(v){ document.body.dataset.view = v; window.scrollTo(0, 0); document.querySelectorAll('.tabs [data-view]').forEach(b => b.setAttribute('aria-selected', b.dataset.view === v)); if (v === 'build') fitScale(); }
@@ -3032,7 +3036,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('#cuMapSave')) {
     const map = {}; document.querySelectorAll('[data-cumap]').forEach(sel => { if (sel.value) map[sel.dataset.cumap] = sel.value; });
     AUTH.sb.from('settings').upsert({type:'clickup', data:{map, fields:CU.fields}, updated_at:new Date().toISOString()})
-      .then(({error}) => { if (error) toast('Could not save. Only admins can change this.'); else { CU.map = map; toast('ClickUp matching saved'); } });
+      .then(({error}) => { if (error) toast(settingsErr('the ClickUp matching', error)); else { CU.map = map; toast('ClickUp matching saved'); } });
   }
 });
 document.addEventListener('keydown', e => { if (e.target.id === 'cuQ' && e.key === 'Enter') { e.preventDefault(); cuFind(); } });
@@ -3275,7 +3279,7 @@ document.addEventListener('change', e => {
   if (e.target.id !== 'qbFallback') return;
   QB.fallback = e.target.value.trim() || 'Services';
   AUTH.sb.from('settings').upsert({type:'qbo', data:{fallback:QB.fallback}, updated_at:new Date().toISOString()})
-    .then(({error}) => toast(error ? 'Could not save. Only admins can change this.' : 'Saved'));
+    .then(({error}) => toast(error ? settingsErr('this setting', error) : 'Saved'));
 });
 const _renderTeam = renderTeam;
 renderTeam = () => { _renderTeam(); const v = $('#v-team'); if (v && roleOf() === 'admin' && DB) v.insertAdjacentHTML('beforeend', qbPanelHTML()); };
