@@ -157,3 +157,8 @@ order by 1;
 
 -- 6) For reference: the delete rules on drafts (there should be one "permissive" and one "restrictive")
 select policyname, permissive, cmd from pg_policies where schemaname = 'public' and tablename = 'drafts' and cmd in ('DELETE', 'ALL') order by 1;
+
+-- Adding someone on the Team tab adds a row: that needs a rule that allows adding rows (the limits above only narrow it to admins)
+grant insert on public.team to authenticated;
+drop policy if exists "admins can add team members" on public.team;
+create policy "admins can add team members" on public.team for insert to authenticated with check (public.team_role() = 'admin');

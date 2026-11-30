@@ -206,7 +206,7 @@ body.editing .page [contenteditable="true"]{outline:2px dashed #E0A000;outline-o
 @media print{
   :root{padding:0}
   body{background:#fff}
-  .top,.builder,.checks,.bar,.editNote,.view:not(#v-build),.toast,.fbBtn,.conflictBar,.overflowNote,.reviewBar{display:none!important}
+  .top,.builder,.checks,.bar,.editNote,.view:not(#v-build),.toast,.fbBtn,.conflictBar,.overflowNote,.reviewBar,.cuSave,#restoreBar{display:none!important}
   #v-build{display:block!important;padding:0}
   .side{position:static;max-height:none;display:block}
   .pagesScroll{border:0;padding:0;overflow:visible;background:#fff}
@@ -1124,11 +1124,13 @@ function checks(){
   if (!j.customer) w.push('Add the customer name.');
   if (DB && !String(j.num || '').trim()) w.push('Save the draft to get a proposal number.');
   if (!j.addr1 || !j.addr2) w.push('Add the full site address, street and city, state, zip.');
+  if (!j.date) w.push('Add the proposal date.');
   if (!started()) { w.push('Answer the project questions.'); return w; }
   if (!j.dwgDate || !j.dwgBy) w.push('Add the drawing date and who developed the drawings.');
   if (!floorsText(a)) w.push('Check the floors covered for the letter.');
   (a.areas || []).forEach(normArea);
   if (!(a.areas || []).some(ar => ar.heads.some(h => n0(h.count) > 0))) w.push('Enter the head count for at least one sprinkler head area.');
+  else (a.areas || []).forEach((ar, i) => { if (ar.heads.some(h => !(n0(h.count) > 0))) w.push(`Area ${i + 1}${ar.name ? ' (' + ar.name + ')' : ''}: enter the head count, or remove the empty row. It shows as “#” on the letter.`); });
   (a.areas || []).forEach((ar, i) => { const any = ar.heads.some(h => n0(h.count) > 0); if (ar.heads.some(h => n0(h.count) > 0 && !h.type)) w.push(`Area ${i + 1}: pick the head type.`); if (S.type === 'com' && any && !ar.pipe) w.push(`Area ${i + 1}: pick CPVC or steel.`); });
   if (a.dry === 'yes' && !(+a.dryQty > 0)) w.push('Enter the number of dry heads.');
   if (a.bfa === 'yes' && !(a.bfaParts||[]).some(p => p !== 'fee')) w.push('Backflow application: check Fire, Domestic, or both.');
@@ -1493,6 +1495,14 @@ function renderRestore(b){
 }
 function restoreBackup(){
   const b = readBackup(); if (!b) return;
+  /* This proposal was saved again after this work was set aside: restoring brings back the older version */
+  const cur = b.id && DRAFTS.find(d => d.id === b.id);
+  if (cur && n0(cur.ver) > n0(b.loadedVer)) {
+    const at = t => t ? new Date(t).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : 'later';
+    const who = cur.updatedBy === AUTH.email ? 'you' : (nameOf(cur.updatedBy) || 'someone else');
+    if (!confirm(`This unsaved work is from ${at(b.at)}. The proposal was saved again after that (${at(cur.updatedAt)}, by ${who}).\n\nOK = put the older unsaved work on screen. Saving it would replace the newer saved version.\nCancel = keep the saved version. Use Discard to remove the old work.`)) return;
+  }
+  UI.fromBackup = true;
   let o; try { o = cleanState(JSON.parse(JSON.stringify(b.state))); } catch { dropBackup(b.key); renderRestore(readBackup()); return; }
   UI.restoring = true;
   applyDraft(o, {id:b.id, updatedAt:b.loadedAt, ver:b.loadedVer, cver:b.loadedCver}, cleanMeta(b.meta || {}));
@@ -1679,9 +1689,9 @@ async function doSave(mode){
           UI.staleReload = cur.updatedBy === AUTH.email ? 'You' : (nameOf(cur.updatedBy) || 'Someone else');
           return false;
         } else {
-        const who = cur.updatedBy === AUTH.email ? 'You (in another tab or window)' : nameOf(cur.updatedBy) || 'Someone else';
+        const who = cur.updatedBy === AUTH.email ? (UI.fromBackup ? 'You' : 'You (in another tab or window)') : nameOf(cur.updatedBy) || 'Someone else';
         const when = cur.updatedAt ? new Date(cur.updatedAt).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : 'recently';
-        if (!confirm(`${who} saved changes to this draft at ${when}, after you opened it.\n\nOK = save yours anyway and replace their changes.\nCancel = don't save. You can open their version from the yellow note or Saved drafts.`)) { renderConflict(); return false; }
+        if (!confirm(`${who} saved changes to this draft at ${when}, after ${UI.fromBackup ? 'this restored work was set aside' : 'you opened it'}.\n\nOK = save yours anyway and replace ${cur.updatedBy === AUTH.email ? 'that saved version' : 'their changes'}.\nCancel = don't save. You can open their version from the yellow note or Saved drafts.`)) { renderConflict(); return false; }
         force = true;
         /* Keep their review status, unless this save is the status change itself */
         if (!statusOnly) { const cm = cleanMeta(cur); UI.meta = {...UI.meta, status:cm.status, reviewer:cm.reviewer, approvedBy:cm.approvedBy, note:cm.note, noteBy:cm.noteBy}; }
@@ -1721,7 +1731,7 @@ async function doSave(mode){
     else { const ref = await timed(DB.collection('drafts').add(data, S.newId)); doc.id = ref.id; doc.newId = null; }
     ok = true;
     if (still()) {
-      UI.savedAt = new Date(); UI.loadedAt = data.updatedAt; UI.loadedVer = ver; UI.loadedCver = cver; UI.pendingVer = 0; UI.pendingCver = null;
+      UI.savedAt = new Date(); UI.loadedAt = data.updatedAt; UI.loadedVer = ver; UI.loadedCver = cver; UI.pendingVer = 0; UI.pendingCver = null; UI.fromBackup = false;
       if ((UI.rev || 0) === revAtSave) { UI.dirty = false; clearBackup(wasNew ? BACKUP_NEW() : null); }  /* edits typed during the save stay "unsaved" */
       else { UI.dirty = true; if (wasNew) dropBackup(BACKUP_NEW()); }
     }
@@ -1839,7 +1849,8 @@ function applyDraft(o, d, meta){
   UI.meta = meta;
   setEditing(false, true);
   UI.dirty = false; UI.savedAt = d.updatedAt ? new Date(d.updatedAt) : null; UI.prevQ = []; UI.numAuto = false;
-  QB.last = null; CHAT.length = 0; renderChat(); resetCu(); UI.noteOpen = false; UI.noteDraft = ''; UI.pendingCver = null;
+  QB.last = null; CHAT.length = 0; renderChat(); resetCu(); UI.noteOpen = false; UI.noteDraft = ''; UI.pendingCver = null; UI.pendingFill = null;
+  if (!UI.restoring) UI.fromBackup = false;
   /* Drafts saved before quantities had a base: remember the answer they were typed against */
   S.qtyBase = S.qtyBase || {}; expand(T().I).forEach(i => { if (i.qty && i.id in S.qty && !(i.id in S.qtyBase)) S.qtyBase[i.id] = answerQty(i); });
   fillInputs(); renderAll();
@@ -1883,6 +1894,8 @@ async function makePdf(){
   flushDoc();
   await loadScript(LIBS.jspdf);
   const host = $('#pages'), prev = host.style.getPropertyValue('--s');
+  const view = $('#v-build'), hidden = view && !view.offsetParent;   /* another tab is open: measure off-screen, or the PDF comes out blank */
+  if (hidden) document.body.classList.add('measuring');
   host.classList.add('capturing'); host.style.setProperty('--s', '1');
   try {
     const pdf = new window.jspdf.jsPDF({unit:'pt', format:'letter', compress:true});
@@ -1895,7 +1908,7 @@ async function makePdf(){
       drawPageText(pdf, pages[i], k);
     }
     return pdf.output('blob');
-  } finally { host.style.setProperty('--s', prev); host.classList.remove('capturing'); }
+  } finally { host.style.setProperty('--s', prev); host.classList.remove('capturing'); if (hidden) document.body.classList.remove('measuring'); }
 }
 const PDF_MAP = {' ':' ', '‘':"'", '’':"'", '“':'"', '”':'"', '−':'-', '≥':'>=', '≤':'<=', '№':'No.', '′':"'", '″':'"', 'Ł':'L', 'ł':'l', 'Đ':'D', 'đ':'d', '½':'½'};
 const PDF_OK = /[\x20-\x7e -ÿ–—•…€]/;
@@ -2210,7 +2223,11 @@ document.addEventListener('click', e => {
   if (b.id === 'mapSave') { saveMap(); return; }
   if (b.id === 'mapAdd') { MAPEDIT.extra.push({id:'x-' + uid(), name:'', code:'', rate:'', unit:'', sec:SEC_INST, def:'out'}); renderMap(); return; }
   if (b.dataset.mxdel) { MAPEDIT.extra = MAPEDIT.extra.filter(x => x.id !== b.dataset.mxdel); renderMap(); return; }
-  if (b.dataset.type) { S.type = b.dataset.type; UI.prevQ = []; renderAll(); dirty(); return; }
+  if (b.dataset.type) {
+    S.type = b.dataset.type; UI.prevQ = [];
+    if (UI.pendingFill) { const f = {...UI.pendingFill, type:undefined}; UI.pendingFill = null; applyFill(f); toast('Filled in the rest from your description. Check the questions below.'); return; }
+    renderAll(); dirty(); return;
+  }
   if (b.dataset.q && b.dataset.v) { A()[b.dataset.q] = A()[b.dataset.q] === b.dataset.v ? '' : b.dataset.v; clearAnswerQty(); renderQ(); renderOut(); dirty(); return; }
   if (b.dataset.q && b.dataset.m) {
     const arr = A()[b.dataset.q] = [...(A()[b.dataset.q] || [])], i = arr.indexOf(b.dataset.m);
@@ -2810,10 +2827,14 @@ function groupAreas(list){
 }
 function applyFill(r, said){
   const resi = t => t === 'res' || t === 'r13';
-  const asked = /\b13\s*-?\s*[dr]\b/i.test(String(said || ''));   /* "13R", "NFPA 13D", "13-D": the person named the type */
+  const asked = /(^|[^0-9])13\s*-?\s*[dr](?![a-z])/i.test(String(said || ''));   /* "13R", "NFPA 13D", "13-D": the person named the type */
   if (r.type && TYPES[r.type] && S.type !== r.type && (asked || !(resi(S.type) && resi(r.type)))) { S.type = r.type; UI.prevQ = []; }
   ['customer','project','addr1','addr2','dwgDate','dwgBy'].forEach(k => { const v = r.job && r.job[k]; if (v != null && String(v).trim()) S.job[k] = String(v).trim(); });
-  if (!S.type) { fillInputs(); renderAll(); dirty(); return; }
+  if (!S.type) {
+    const more = Object.keys(r.answers || {}).length || (r.areas || []).length || (r.risers || []).length;
+    UI.pendingFill = more ? r : null;
+    fillInputs(); renderAll(); dirty(); return more ? 'needType' : '';
+  }
   const a = A(), Q = T().Q;
   Object.entries(r.answers || {}).forEach(([k, v]) => {
     const q = Q.find(x => x.id === k); if (!q || v == null) return;
@@ -2852,8 +2873,9 @@ async function sendChat(){
     } else if (S !== doc) {
       toast('You switched proposals while the AI was reading, so nothing was filled in. Ask again on this one.');
     } else {
-      applyFill(data, text);
+      const res = applyFill(data, text);
       CHAT.push({role:'assistant', content:data.reply || 'Filled in what I could. Check the questions below.'});
+      if (res === 'needType') CHAT.push({role:'assistant', content:'Pick the job type above (13D, 13R or Commercial) and I’ll fill in the rest of what you described.'});
     }
   } catch { CHAT.push({role:'assistant', content:'Something went wrong. Try again in a moment.'}); }
   UI.chatBusy = false; $('#chatSend').textContent = 'Fill in'; renderChat();
