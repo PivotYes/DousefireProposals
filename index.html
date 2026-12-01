@@ -2535,7 +2535,7 @@ async function startSession(session){
       await loadTeam();
       DB = makeDB(AUTH.sb); watchCfg();
       DB.collection('drafts').orderBy('updatedAt', 'desc').limit(500).onSnapshot(snap => {
-        DRAFTS = snap.docs.map(d => ({id:d.id, ...d.data()})); dbReady = true; renderDrafts(); renderReview(); autoNum();
+        DRAFTS = snap.docs.map(d => ({id:d.id, ...d.data()})); dbReady = true; renderDrafts(); renderReview(); autoNum(); renderRestore(readBackup());
       }, () => { DRAFT_ERR = 'Saved drafts could not load right now.'; renderDrafts(); });
     }
   } else DRAFT_ERR = '';
@@ -2841,6 +2841,10 @@ function applyFill(r, said){
       UI.pendingFill = {doc:S, r:old ? {...old, ...r, answers:{...(old.answers || {}), ...(r.answers || {})}, areas:(r.areas || []).length ? r.areas : old.areas, risers:(r.risers || []).length ? r.risers : old.risers} : r};
     }
     fillInputs(); renderAll(); dirty(); return more ? 'needType' : '';
+  }
+  if (UI.pendingFill) {
+    const held = UI.pendingFill.doc === S ? UI.pendingFill.r : null; UI.pendingFill = null;
+    if (held) r = {...held, ...r, answers:{...(held.answers || {}), ...(r.answers || {})}, areas:(r.areas || []).length ? r.areas : held.areas, risers:(r.risers || []).length ? r.risers : held.risers};
   }
   const a = A(), Q = T().Q;
   Object.entries(r.answers || {}).forEach(([k, v]) => {
