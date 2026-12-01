@@ -1491,7 +1491,9 @@ function renderRestore(b){
   el.hidden = !b;
   if (!b) return;
   const what = [b.num ? '#' + b.num : '', b.customer, b.addr].filter(Boolean).join(', ') || 'an untitled proposal';
-  el.innerHTML = `<span>Unsaved work was found from ${esc(new Date(b.at).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}))}: ${esc(what)}.</span><button type="button" class="btn sm primary" id="restoreYes">Restore it</button><button type="button" class="btn sm" id="restoreNo">Discard</button>`;
+  const cur = b.id && DRAFTS.find(d => d.id === b.id);
+  const older = !!b.id && ((cur && n0(cur.ver) > n0(b.loadedVer)) || (S.id === b.id && n0(UI.loadedVer) > n0(b.loadedVer)));
+  el.innerHTML = `<span>${older ? 'Older unsaved work' : 'Unsaved work was found'} from ${esc(new Date(b.at).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}))}: ${esc(what)}.${older ? ' This proposal has been saved since, so you probably don’t need it.' : ''}</span><button type="button" class="btn sm primary" id="restoreYes">Restore it</button><button type="button" class="btn sm" id="restoreNo">Discard</button>`;
 }
 function restoreBackup(){
   const b = readBackup(); if (!b) return;
@@ -2225,7 +2227,8 @@ document.addEventListener('click', e => {
   if (b.dataset.mxdel) { MAPEDIT.extra = MAPEDIT.extra.filter(x => x.id !== b.dataset.mxdel); renderMap(); return; }
   if (b.dataset.type) {
     S.type = b.dataset.type; UI.prevQ = [];
-    if (UI.pendingFill) { const f = {...UI.pendingFill, type:undefined}; UI.pendingFill = null; applyFill(f); toast('Filled in the rest from your description. Check the questions below.'); return; }
+    const held = UI.pendingFill && UI.pendingFill.doc === S ? UI.pendingFill.r : null; UI.pendingFill = null;   /* only answers read for this proposal */
+    if (held) { const f = {...held, type:undefined}; applyFill(f); toast('Filled in the rest from your description. Check the questions below.'); return; }
     renderAll(); dirty(); return;
   }
   if (b.dataset.q && b.dataset.v) { A()[b.dataset.q] = A()[b.dataset.q] === b.dataset.v ? '' : b.dataset.v; clearAnswerQty(); renderQ(); renderOut(); dirty(); return; }
@@ -2506,6 +2509,7 @@ async function loadTeam(){
   TEAM = (data || []).map(t => ({...t, raw:t.email, email:String(t.email).toLowerCase(), review_by:String(t.review_by || '').toLowerCase(), role:t.role || (t.is_admin ? 'admin' : 'estimator')}));
 }
 async function startSession(session){
+  UI.pendingFill = null;   /* never carry AI answers from one sign-in to the next */
   await whenSaved();
   const prevEmail = AUTH.email;
   AUTH.email = session ? session.user.email.toLowerCase() : null;
@@ -2832,7 +2836,10 @@ function applyFill(r, said){
   ['customer','project','addr1','addr2','dwgDate','dwgBy'].forEach(k => { const v = r.job && r.job[k]; if (v != null && String(v).trim()) S.job[k] = String(v).trim(); });
   if (!S.type) {
     const more = Object.keys(r.answers || {}).length || (r.areas || []).length || (r.risers || []).length;
-    UI.pendingFill = more ? r : null;
+    if (more) {
+      const old = UI.pendingFill && UI.pendingFill.doc === S ? UI.pendingFill.r : null;
+      UI.pendingFill = {doc:S, r:old ? {...old, ...r, answers:{...(old.answers || {}), ...(r.answers || {})}, areas:(r.areas || []).length ? r.areas : old.areas, risers:(r.risers || []).length ? r.risers : old.risers} : r};
+    }
     fillInputs(); renderAll(); dirty(); return more ? 'needType' : '';
   }
   const a = A(), Q = T().Q;
@@ -2882,7 +2889,7 @@ async function sendChat(){
 }
 document.addEventListener('click', e => {
   if (e.target.closest('#chatSend')) sendChat();
-  if (e.target.closest('#chatClear')) { CHAT.length = 0; renderChat(); }
+  if (e.target.closest('#chatClear')) { CHAT.length = 0; UI.pendingFill = null; renderChat(); }
 });
 document.addEventListener('keydown', e => { if (e.target.id === 'chatInput' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChat(); } });
 const _startSession = startSession;
