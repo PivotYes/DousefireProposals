@@ -240,7 +240,8 @@ Deno.serve(async (req) => {
       const cust = await findCustomers(c.name);
       const projects = cust.exact ? await projectsOf(cust.exact.id) : [];
       const want = norm(body.projectName || c.addr1);
-      const suggested = projects.find((p: any) => norm(p.name) === want) || projects.find((p: any) => want && (norm(p.name).includes(want) || want.includes(norm(p.name)))) || null;
+      // Only an exact name match is pre-selected: "12 Elm St" must never be picked for "112 Elm St". Otherwise the app offers a new project.
+      const suggested = (want && projects.find((p: any) => norm(p.name) === want)) || null;
       const find = itemIndex(await allItems());
       const fb = find(body.fallback || "Services");
       const lines = (Array.isArray(body.lines) ? body.lines : []).map((l: any) => { const it = find(l.code); return { code: l.code || "", found: !!it, itemName: it ? it.Name : (fb ? fb.Name : "") }; });

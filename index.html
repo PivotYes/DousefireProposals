@@ -1656,7 +1656,7 @@ async function doSave(mode){
       }
     }
     const m = UI.meta;
-    let force = false, adoptedChanges = null;
+    let force = false, adoptedChanges = UI.holdChanges || null;
     const wasNew = !S.id;
     /* A new draft whose first save may already have reached the database (lost reply, or restored after a crash):
        if it's there, carry on as an existing draft, so anything others did to it since is checked, never overwritten */
@@ -1733,7 +1733,7 @@ async function doSave(mode){
     else { const ref = await timed(DB.collection('drafts').add(data, S.newId)); doc.id = ref.id; doc.newId = null; }
     ok = true;
     if (still()) {
-      UI.savedAt = new Date(); UI.loadedAt = data.updatedAt; UI.loadedVer = ver; UI.loadedCver = cver; UI.pendingVer = 0; UI.pendingCver = null; UI.fromBackup = false;
+      UI.savedAt = new Date(); UI.loadedAt = data.updatedAt; UI.loadedVer = ver; UI.loadedCver = cver; UI.pendingVer = 0; UI.pendingCver = null; UI.fromBackup = false; UI.holdChanges = null;
       if ((UI.rev || 0) === revAtSave) { UI.dirty = false; clearBackup(wasNew ? BACKUP_NEW() : null); }  /* edits typed during the save stay "unsaved" */
       else { UI.dirty = true; if (wasNew) dropBackup(BACKUP_NEW()); }
     }
@@ -1851,7 +1851,7 @@ function applyDraft(o, d, meta){
   UI.meta = meta;
   setEditing(false, true);
   UI.dirty = false; UI.savedAt = d.updatedAt ? new Date(d.updatedAt) : null; UI.prevQ = []; UI.numAuto = false;
-  QB.last = null; CHAT.length = 0; renderChat(); resetCu(); UI.noteOpen = false; UI.noteDraft = ''; UI.pendingCver = null; UI.pendingFill = null;
+  QB.last = null; CHAT.length = 0; renderChat(); resetCu(); UI.noteOpen = false; UI.noteDraft = ''; UI.pendingCver = null; UI.pendingFill = null; UI.holdChanges = null;
   if (!UI.restoring) UI.fromBackup = false;
   /* Drafts saved before quantities had a base: remember the answer they were typed against */
   S.qtyBase = S.qtyBase || {}; expand(T().I).forEach(i => { if (i.qty && i.id in S.qty && !(i.id in S.qtyBase)) S.qtyBase[i.id] = answerQty(i); });
@@ -2651,6 +2651,9 @@ async function teamSave(email, patch){
 }
 document.addEventListener('change', e => {
   const el = e.target; if (!el.dataset || !el.dataset.tm) return;
+  if (waitForPick(el)) return;
+  const was = (TEAM.find(t => t.email === el.dataset.tm) || {})[el.dataset.f];
+  if (String(was ?? '') === String(el.value || '')) return;   /* arrowed away and back: nothing changed */
   const patch = {[el.dataset.f]: el.value || null};
   if (el.dataset.f === 'role') patch.is_admin = el.value === 'admin';
   teamSave(el.dataset.tm, patch).then(ok => { if (ok && el.dataset.f === 'role' && el.value === 'estimator') clearReviewer(el.dataset.tm); });
@@ -2693,6 +2696,7 @@ function renderConflict(){
     const cm = cleanMeta(cur);
     UI.meta = {...UI.meta, status:cm.status, reviewer:cm.reviewer, approvedBy:cm.approvedBy, note:cm.note, noteBy:cm.noteBy};
     UI.loadedVer = n0(cur.ver);
+    if (cm.status === 'changes' && UI.dirty) UI.holdChanges = cm;   /* their edits started before the note: the next save keeps it at "Changes requested" */
     setTimeout(() => toast(`${cur.updatedBy === AUTH.email ? 'You' : nameOf(cur.updatedBy) || 'Someone'} changed this draft's review status to "${statusLabel(cm.status)}".${cm.status === 'changes' && cm.note ? ` What to change: "${cm.note}"` : ''}`), 0);
   }
   const newer = cur && (n0(cur.ver) > n0(UI.loadedVer) || (!n0(cur.ver) && !n0(UI.loadedVer) && UI.loadedAt && cur.updatedAt && cur.updatedAt > UI.loadedAt));
@@ -2773,7 +2777,18 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('input', e => { if (e.target.id === 'changeNote') UI.noteDraft = e.target.value; });
-document.addEventListener('change', e => { if (e.target.id === 'sendTo' && e.target.value) setStatus('review', e.target.value); });
+/* Chrome on Windows/Linux treats every arrow key in a closed dropdown as a choice. For dropdowns that act at once
+   (Send for review, Team role and reviewer), a keyboard choice counts only on Enter or when leaving the dropdown. */
+const actsAtOnce = el => el && el.tagName === 'SELECT' && (el.id === 'sendTo' || (el.dataset && el.dataset.tm));
+const confirmPick = el => { delete el.dataset.kbd; el.dataset.go = '1'; el.dispatchEvent(new Event('change', {bubbles:true})); };
+document.addEventListener('keydown', e => {
+  const el = e.target; if (!actsAtOnce(el)) return;
+  if (e.key === 'Enter') { if (el.dataset.kbd) { e.preventDefault(); confirmPick(el); } }
+  else if (/^(Arrow|Page|Home|End)/.test(e.key) || e.key.length === 1) el.dataset.kbd = '1';
+}, true);
+document.addEventListener('focusout', e => { const el = e.target; if (actsAtOnce(el) && el.dataset.kbd) confirmPick(el); }, true);
+const waitForPick = el => { if (el.dataset.go) { delete el.dataset.go; return false; } return !!el.dataset.kbd; };
+document.addEventListener('change', e => { if (e.target.id === 'sendTo' && e.target.value && !waitForPick(e.target)) setStatus('review', e.target.value); });
 initBackend();
 
 
