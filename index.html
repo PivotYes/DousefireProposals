@@ -2788,7 +2788,7 @@ document.addEventListener('keydown', e => {
 }, true);
 document.addEventListener('focusout', e => { const el = e.target; if (actsAtOnce(el) && el.dataset.kbd) confirmPick(el); }, true);
 const waitForPick = el => { if (el.dataset.go) { delete el.dataset.go; return false; } return !!el.dataset.kbd; };
-document.addEventListener('change', e => { if (e.target.id === 'sendTo' && e.target.value && !waitForPick(e.target)) setStatus('review', e.target.value); });
+document.addEventListener('change', e => { if (e.target.id === 'sendTo' && !waitForPick(e.target) && e.target.value) setStatus('review', e.target.value); });   /* waitForPick first, so its one-time "go" is always used up */
 initBackend();
 
 

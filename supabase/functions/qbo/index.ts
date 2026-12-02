@@ -301,8 +301,14 @@ Deno.serve(async (req) => {
         if (!projectName) { try { projectName = (await qbo(`/customer/${encodeURIComponent(refId)}`)).Customer?.DisplayName || ""; } catch { /* optional */ } }
       }
       if (p.mode === "new" && String(p.name || "").trim()) {
-        const made = await createCustomer(String(p.name).trim(), c.addr1, c.addr2, customerId);
-        refId = made.Id; projectName = made.DisplayName; projectCreated = true;
+        // A retry (after an error or a lost reply) must not make a second project: reuse this customer's project with that name
+        const name = String(p.name).trim();
+        const same = (await projectsOf(customerId)).find((x: any) => norm(x.name) === norm(name));
+        if (same) { refId = String(same.id); projectName = same.name; }
+        else {
+          const made = await createCustomer(name, c.addr1, c.addr2, customerId);
+          refId = made.Id; projectName = made.DisplayName; projectCreated = true;
+        }
       }
 
       const ship = { Line1: c.addr1 || undefined, ...splitCity(c.addr2) };
