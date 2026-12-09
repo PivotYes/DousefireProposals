@@ -160,6 +160,33 @@ Deno.serve(async (req) => {
       return json({ ok: true, url: d.url || "" });
     }
 
+    // Fill one custom field on a Proposals task (used to put the QuickBooks estimate # on the job). Managers and admins only,
+    // the same people who can send to QuickBooks.
+    if (body.action === "setfield") {
+      const { data: mgr } = await sb.rpc("can_delete");
+      if (!mgr) return json({ error: "managers_only" }, 403);
+      const id = parseTaskId(body.task);
+      const name = String(body.field || "").trim().toLowerCase(), value = String(body.value ?? "").trim().slice(0, 200);
+      if (!id || !name || !value) return json({ error: "bad_request" }, 400);
+      const g: any = await getTask(id);
+      if (g.error) return json({ error: g.error, detail: g.detail }, g.error === "not_found" ? 404 : 502);
+      const f = (g.t.custom_fields || []).find((x: any) => String(x.name || "").trim().toLowerCase() === name);
+      if (!f) return json({ error: "field_not_found", detail: String(body.field) }, 404);
+      let v: unknown = value;
+      if (["number", "currency"].includes(f.type)) {
+        if (!/^-?\d+(\.\d+)?$/.test(value)) return json({ error: "field_type", detail: `"${f.name}" only takes numbers, and the estimate # is ${value}` }, 400);
+        v = Number(value);
+      } else if (!["text", "short_text"].includes(f.type)) {
+        return json({ error: "field_type", detail: `"${f.name}" is a ${f.type} field. Use a Text field for the estimate #.` }, 400);
+      }
+      const r = await fetch(`${API}/task/${encodeURIComponent(id)}/field/${encodeURIComponent(f.id)}`, {
+        method: "POST", headers: { ...H, "Content-Type": "application/json" }, body: JSON.stringify({ value: v }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return json({ error: "clickup_error", detail: d?.err || r.status }, 502);
+      return json({ ok: true, field: f.name, value: v });
+    }
+
     return json({ error: "bad_request" }, 400);
   } catch (e) {
     return json({ error: "server_error", detail: String(e) }, 500);

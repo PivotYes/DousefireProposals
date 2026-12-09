@@ -2954,7 +2954,7 @@ async function fnCall(name, body){
   return data;
 }
 const cuCall = body => fnCall('clickup', body);
-const cuErr = e => ({missing_setup:'ClickUp is not set up yet in Supabase.', not_on_team:'Your email is not on the team list.', not_found:'No ClickUp task found with that ID or link.'})[e && e.message] || 'Could not reach ClickUp. Try again.';
+const cuErr = e => ({missing_setup:'ClickUp is not set up yet in Supabase.', not_on_team:'Your email is not on the team list.', not_found:'No ClickUp task found with that ID or link.', field_not_found:'that field is not on this ClickUp job', managers_only:'only managers and admins can do this', bad_request:'the ClickUp function needs updating in Supabase'})[e && e.message] || 'Could not reach ClickUp. Try again.';
 const cuAuto = () => !!(S.job.clickup && DB && $('#cuSave') && $('#cuSave').checked);
 async function loadCuMap(){
   try { const {data} = await AUTH.sb.from('settings').select('data').eq('type', 'clickup').maybeSingle(); CU.map = (data && data.data && data.data.map) || {}; if (data && data.data && data.data.fields) CU.fields = data.data.fields; } catch { CU.map = {}; }
@@ -2967,6 +2967,7 @@ function guessMap(fields){
   m.addr2 = find(/city|town|zip/i) || m.addr1;
   m.dwgDate = find(/(plan|drawing).*date|date.*(plan|drawing)/i);
   m.dwgBy = find(/architect|engineer/i);
+  m.qboNum = find(/estimate\s*(#|no|num)|quickbooks|\bqb\b|proposal\s*(#|no|num)/i);
   Object.keys(m).forEach(k => { if (!m[k]) delete m[k]; });
   return m;
 }
@@ -3072,6 +3073,8 @@ function cuMapHTML(){
   return `<div class="panel" style="margin-top:16px"><h2>ClickUp field matching</h2>
     <p>Pick which ClickUp field fills each proposal field when a job is linked. If one ClickUp field holds the full address, choose it for both address lines and it will be split at the first comma.</p>
     ${CU.fields.length ? `<div class="cuMap">${CU_TARGETS.map(([k, l]) => `<label class="mini">${esc(l)}<select data-cumap="${k}">${opts(shown[k])}</select></label>`).join('')}</div>
+      <h3 style="margin:14px 0 4px">Filled in from the app</h3>
+      <div class="cuMap"><label class="mini">QuickBooks estimate # (filled in when a proposal is sent to QuickBooks)<select data-cumap="qboNum">${[['', "Don't fill"], ...CU.fields.map(f => [f, f])].map(([v, l]) => `<option value="${esc(v)}"${(shown.qboNum || '') === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
       ${saved ? '' : '<p class="small" style="margin-top:8px">These are suggested matches the app is using now. Check them and click Save matching to keep them.</p>'}
       <div class="bar" style="margin-top:10px"><button class="btn primary" id="cuMapSave">Save matching</button></div>`
     : '<p class="small">Link any job in Job details first. Its ClickUp fields will show up here to match.</p>'}</div>`;
@@ -3197,6 +3200,7 @@ function renderQbModal(){
     m.innerHTML = `<div class="authCard qbCard" role="dialog" aria-modal="true" aria-labelledby="qbTitle"><div class="authTop"><h2 id="qbTitle">Sent to QuickBooks</h2><button type="button" class="linkbtn" id="qbClose">Close</button></div>
       <p><b>Estimate${done.docNumber ? ' #' + esc(done.docNumber) : ''}</b> ${done.updated ? 'updated' : 'created'} for <b>${esc(done.customer)}</b>${done.project ? ` › <b>${esc(done.project)}</b>${done.projectCreated ? ' (new)' : ''}` : ''}.</p>
       <p>Total in QuickBooks: <b>${fmt2(done.total)}</b></p>
+      ${done.cu ? (done.cu.ok ? `<p class="small">ClickUp: “${esc(done.cu.field)}” on the job is now ${esc(done.cu.num)}.</p>` : `<p class="qbWarn">ClickUp: “${esc(done.cu.field)}” could not be filled in (${esc(done.cu.why)}). Enter ${esc(done.cu.num)} on the ClickUp job by hand.</p>`) : ''}
       ${done.unmatched && done.unmatched.length ? `<p class="qbWarn">Sent as "${esc(done.fallback)}" because they're not in QuickBooks: ${done.unmatched.map(esc).join(', ')}</p>` : ''}
       <div class="bar">${safeUrl(done.url) ? `<a class="btn primary" href="${esc(safeUrl(done.url))}" target="_blank" rel="noopener">Open in QuickBooks</a>` : ''}<button type="button" class="btn" id="qbClose2">Done</button></div></div>`;
     return;
@@ -3252,6 +3256,7 @@ async function qbConfirm(){
     S.job.qbo = {id:String(r.id ?? ''), docNumber:String(r.docNumber ?? ''), url:safeUrl(r.url), customer:String(r.customer ?? ''), project:String(r.project ?? ''), realm:String(r.realm || QB.realm || ''), env:String(r.env || QB.env || '')};
     QB.last = r; QBP.done = r;
     const link = S.job.qbo;
+    const cuTask = S.job.clickup && S.job.clickup.id, cuField = CU.map && CU.map.qboNum, cuNum = String(r.docNumber || r.id || '');
     /* Rare: someone saved in the seconds while it was sending. Keep the link on their newer version, and say the estimate has the earlier numbers. */
     let raced = false;
     if (S.id && !UI.dirty && DB.getMeta) { try { const cur = await DB.getMeta(S.id); if (cur && isNewer(cur)) { raced = true; await openDraft(S.id); } } catch {} }
@@ -3259,6 +3264,11 @@ async function qbConfirm(){
     if (raced) setTimeout(() => toast('Someone saved changes while this was sending, so the QuickBooks estimate has the earlier numbers. Click "Review and update QuickBooks estimate" to send the latest.'), 1500);
     dirty();
     if (!(await saveDraft('status'))) toast('The estimate was created, but the draft did not save. Click Save draft now so the link to the estimate is kept.');
+    /* Put the estimate # on the linked ClickUp job, in the field picked in ClickUp field matching */
+    if (cuTask && cuField && cuNum) {
+      try { await cuCall({action:'setfield', task:cuTask, field:cuField, value:cuNum}); r.cu = {ok:true, field:cuField, num:cuNum}; }
+      catch (e) { r.cu = {ok:false, field:cuField, num:cuNum, why:e.message === 'field_type' && e.detail ? e.detail : cuErr(e)}; }
+    }
   } catch (e) { toast(qbErr(e) + (e.detail && e.message === 'qbo_error' ? ': ' + e.detail : '')); }
   if (QBP) QBP.sending = false;
   renderQbModal(); renderQB();
