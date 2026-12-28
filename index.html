@@ -853,7 +853,7 @@ function freshState(){
     id:null, type:null,
     job:{customer:'', project:'', addr1:'', addr2:'', date:today(), dateLabel:'eff', rev:'', num:'', dwgDate:'', dwgBy:'', dwgWord:'drawings', subject:'Fire Sprinkler Engineering and Installation', rep:'Yidel Bransdorfer'},
     a:{res:defaults(RES_Q), r13:defaults(R13_Q), com:defaults(COM_Q)},
-    st:{}, qty:{}, rate:{}, desc:{}, custom:[], order:[], secOf:{}, secLabel:{}, secPrice:{...DEFAULT_SEC_PRICE}, prices:{}, priceKey:{}, qtyBase:{}, mode:'sec', override:'', texts:{...DEFAULT_TEXTS}
+    st:{}, qty:{}, rate:{}, desc:{}, custom:[], order:[], secOf:{}, secLabel:{}, secPrice:{...DEFAULT_SEC_PRICE}, prices:{}, priceKey:{}, qtyBase:{}, rsrInc:true, mode:'sec', override:'', texts:{...DEFAULT_TEXTS}
   };
 }
 let S = freshState();
@@ -898,7 +898,20 @@ function applyCfg(it){
   return o;
 }
 const extraItems = () => (cfg().extra || []).filter(x => String(x.name || '').trim()).map(x => ({id:x.id, code:x.code || '', sec:x.sec || SEC_INST, name:x.name, rate:n0(x.rate), unit:x.unit || undefined, def:always(x.def || 'out'), rule:'Added in the logic map', excl:(x.def || 'out') === 'out'}));
-const allStatic = () => [...expand(T().I).map(applyCfg), ...extraItems()];
+/* Riser Assembly rule (residential): the backflow preventer price already covers it, so it's included at no extra charge.
+   A two-family house in Spring Valley (13D) gets 2. A price or quantity typed by hand still wins.
+   Drafts saved before this rule keep their price until someone clicks "Use today's prices". */
+const isRiserAsm = it => isRes() && /\briser\s+assembl/i.test(it.name || '');
+function riserRule(it){
+  if (!S.rsrInc || !isRiserAsm(it)) return it;
+  const o = {...it}, a = A(), two = S.type === 'res' && a.bldg === '2f' && a.muni === 'sv';
+  if (two) { o.qty = () => 2; o.unit = it.unit || 'riser'; if (!it.text) o.text = q => `${q > 1 ? q + ' - ' : ''}${esc(cap(it.name))}`; }
+  if (a.bfp === 'yes') { o.bfInc = true; o.zeroOk = () => true; if (it.def(a) !== 'hide') o.def = always('in'); }
+  return o;
+}
+const allStatic = () => [...expand(T().I).map(applyCfg), ...extraItems()].map(riserRule);
+/* An older draft that the riser rule would change */
+const riserOld = () => !!S.id && !S.rsrInc && isRes() && A().bfp === 'yes' && allStatic().some(it => isRiserAsm(it) && it.def(A()) !== 'hide');
 function items(){
   if (!started()) return ordered(customItems());
   return ordered([...allStatic().filter(i => !isNA(i)), ...customItems()]);
@@ -910,7 +923,7 @@ const lockKey = it => it.cfgKey || it.id;
 /* A lock only counts while the line is still the same kind of thing (e.g. switching regular heads to concealed drops it) */
 const locked = it => !!S.prices && it.id in S.prices && (!S.priceKey || !(it.id in S.priceKey) || S.priceKey[it.id] === lockKey(it));
 const listRate = it => locked(it) ? S.prices[it.id] : it.rate;
-const rate = it => it.custom ? n0(it.rate) : (it.id in S.rate) ? S.rate[it.id] : listRate(it);
+const rate = it => it.custom ? n0(it.rate) : (it.id in S.rate) ? S.rate[it.id] : it.bfInc ? 0 : listRate(it);
 /* Lines whose locked price is different from today's price list */
 const repriced = () => allStatic().filter(it => locked(it) && !(it.id in S.rate) && S.prices[it.id] !== it.rate);
 /* Lock today's price on every line that isn't locked yet, so a saved proposal never changes price on its own */
@@ -1098,9 +1111,10 @@ function renderScope(){
 }
 function renderPrice(){
   $('#baseTotal').textContent = fmt(totals().base);
-  const ch = S.id ? repriced() : [], note = $('#priceNote'), mapCh = cfgChanged();
+  const ch = S.id ? repriced() : [], note = $('#priceNote'), mapCh = cfgChanged(), rsOld = riserOld();
   if (note) {
-    note.hidden = !ch.length && !mapCh;
+    note.hidden = !ch.length && !mapCh && !rsOld;
+    if (!ch.length && !mapCh && rsOld) note.innerHTML = `<span>Riser Assembly is now included with the backflow preventer at no extra charge. This draft still uses the old pricing.</span> <button type="button" class="btn sm" id="usePrices">Use today's prices</button>`;
     if (!ch.length && mapCh) note.innerHTML = `<span>This draft keeps the item list and defaults from when it was saved. An admin has changed the Logic map since then.</span> <button type="button" class="btn sm" id="usePrices">Use today's Logic map</button>`;
     if (ch.length) {
       const diff = ch.reduce((sum, it) => sum + (it.rate - S.prices[it.id]) * (st(it) === 'in' ? qty(it) : 0), 0);
@@ -1610,7 +1624,7 @@ document.addEventListener('click', e => {
 });
 function draftName(){ const j = S.job; return [j.customer, j.project, j.addr1].filter(Boolean).join(', ') || 'Untitled proposal'; }
 function serial(){
-  const o = {type:S.type, job:S.job, a:S.a, st:S.st, qty:S.qty, rate:S.rate, newId:S.id ? undefined : S.newId, prices:S.prices, priceKey:S.priceKey, qtyBase:S.qtyBase, cfgSnap:S.cfgSnap, desc:S.desc, custom:S.custom, order:S.order, secOf:S.secOf, secLabel:S.secLabel, secPrice:S.secPrice, mode:S.mode, override:S.override, texts:S.texts};
+  const o = {type:S.type, job:S.job, a:S.a, st:S.st, qty:S.qty, rate:S.rate, newId:S.id ? undefined : S.newId, prices:S.prices, priceKey:S.priceKey, qtyBase:S.qtyBase, rsrInc:!!S.rsrInc, cfgSnap:S.cfgSnap, desc:S.desc, custom:S.custom, order:S.order, secOf:S.secOf, secLabel:S.secLabel, secPrice:S.secPrice, mode:S.mode, override:S.override, texts:S.texts};
   if (UI.editing) o.editedHtml = cleanPagesHTML($('#pages').innerHTML, '__LH__');
   return o;
 }
@@ -1799,6 +1813,7 @@ function cleanState(o){
     ? {key:o.cfgSnap.key, conf:{items:obj(o.cfgSnap.conf.items), extra:(Array.isArray(o.cfgSnap.conf.extra) ? o.cfgSnap.conf.extra : []).filter(x => x && typeof x === 'object').map(x => ({id:safeId(x.id), name:String(x.name ?? ''), code:String(x.code ?? ''), rate:numOrBlank(x.rate), unit:String(x.unit ?? ''), sec:String(x.sec ?? ''), def:oneOf(x.def, STATES) || 'out'}))}} : null;
   if (o.cfgSnap) Object.values(o.cfgSnap.conf.items).forEach(c => { if (c && typeof c === 'object') { if ('def' in c && !['auto', ...STATES].includes(c.def)) delete c.def; ['name','code','sec'].forEach(f => { if (f in c) c[f] = String(c[f]); }); } });
 
+  o.rsrInc = o.rsrInc === true;
   o.mode = o.mode === 'lump' ? 'lump' : 'sec';
   const strMap = m => Object.fromEntries(Object.entries(obj(m)).filter(([, v]) => v != null && typeof v !== 'object').map(([k, v]) => [k, String(v)]));
   o.texts = Object.fromEntries(Object.keys(DEFAULT_TEXTS).map(k => [k, typeof obj(o.texts)[k] === 'string' ? o.texts[k] : DEFAULT_TEXTS[k]]));
@@ -2273,7 +2288,7 @@ document.addEventListener('click', e => {
     return;
   }
   if (b.id === 'openTheirs') { if (!UI.dirty || confirm('Open their version? Your unsaved changes will be lost.')) openDraft(S.id, backupKey()); return; }
-  if (b.id === 'usePrices') { delete S.cfgSnap; repriced().forEach(it => delete S.prices[it.id]); lockPrices(); renderOut(); dirty(); toast('Updated to today\u2019s prices. Save the draft to keep them.'); return; }
+  if (b.id === 'usePrices') { S.rsrInc = true; delete S.cfgSnap; repriced().forEach(it => delete S.prices[it.id]); lockPrices(); renderOut(); dirty(); toast('Updated to today\u2019s prices. Save the draft to keep them.'); return; }
   if (b.id === 'csvBtn') { exportCsv(); return; }
 });
 document.addEventListener('change', e => {
